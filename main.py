@@ -46,44 +46,84 @@ def jpeg_dimensions(data):
     raise ValueError("no JPEG start-of-frame marker found")
 
 
-def main():
-    with open(SOURCE, "rb") as handle:
-        data = handle.read()
+def validate(data):
+    """Check one image against the competition gate.
 
+    Returns (width, height) or raises ValueError with the exact reason.
+    The gate: a whole JPEG, at most 1 MiB, at most 1024x1024 pixels.
+    """
     if len(data) > MAX_BYTES:
-        print("error: image is %d bytes, over the 1 MiB gate" % len(data),
-              file=sys.stderr)
-        return 1
-
+        raise ValueError("image is %d bytes, over the 1 MiB gate"
+                         % len(data))
+    if len(data) < 4 or data[0:2] != b"\xff\xd8":
+        raise ValueError("not a JPEG: missing SOI marker")
+    if data[-2:] != b"\xff\xd9":
+        raise ValueError("not a whole JPEG: missing end marker")
     width, height = jpeg_dimensions(data)
     if width > MAX_SIDE or height > MAX_SIDE:
-        print("error: image is %dx%d, over the 1024x1024 gate"
-              % (width, height), file=sys.stderr)
+        raise ValueError("image is %dx%d, over the 1024x1024 gate"
+                         % (width, height))
+    return width, height
+
+
+def main(argv):
+    if "--check" in argv[1:]:
+        # Validate only: report the gate verdict, write nothing.
+        try:
+            with open(SOURCE, "rb") as handle:
+                data = handle.read()
+        except OSError as exc:
+            print("error: cannot read source image: %s" % exc,
+                  file=sys.stderr)
+            return 1
+        try:
+            width, height = validate(data)
+        except ValueError as exc:
+            print("gate fail: %s" % exc, file=sys.stderr)
+            return 1
+        print("gate pass: %s (%dx%d JPEG, %d bytes)"
+              % (SOURCE, width, height, len(data)))
+        return 0
+
+    try:
+        with open(SOURCE, "rb") as handle:
+            data = handle.read()
+    except OSError as exc:
+        print("error: cannot read source image: %s" % exc, file=sys.stderr)
         return 1
 
-    os.makedirs(os.path.dirname(OUTPUT), exist_ok=True)
-    with open(OUTPUT, "wb") as handle:
+    try:
+        width, height = validate(data)
+    except ValueError as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or os.path.dirname(OUTPUT)
+    out_path = os.path.join(out_dir, "entry.png")
+    os.makedirs(out_dir, exist_ok=True)
+    with open(out_path, "wb") as handle:
         handle.write(data)
 
     # Post-write verification: the file the judge will see must be
     # byte-identical to the validated source and a whole JPEG.
-    with open(OUTPUT, "rb") as handle:
+    with open(out_path, "rb") as handle:
         written = handle.read()
     if written != data:
         print("error: output differs from validated source", file=sys.stderr)
         return 1
-    if written[-2:] != b"\xff\xd9":
-        print("error: output is missing the JPEG end marker", file=sys.stderr)
+    try:
+        out_width, out_height = validate(written)
+    except ValueError as exc:
+        print("error: output failed validation: %s" % exc, file=sys.stderr)
         return 1
-    out_width, out_height = jpeg_dimensions(written)
     if (out_width, out_height) != (width, height):
         print("error: output dimensions changed on write", file=sys.stderr)
         return 1
 
-    print("verified %s (%dx%d JPEG, %d bytes)" % (OUTPUT, width, height,
+    print("verified %s (%dx%d JPEG, %d bytes)" % (out_path, width, height,
                                                   len(data)))
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv))
